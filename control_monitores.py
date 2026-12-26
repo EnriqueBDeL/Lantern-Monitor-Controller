@@ -12,6 +12,7 @@ Uso:
     python control_monitores.py          # normal
     python control_monitores.py --demo   # modo demo con monitores simulados
 """
+import datetime
 import json
 import os
 import sys
@@ -19,7 +20,7 @@ import threading
 import time
 
 APP_NAME = "Lantern"
-APP_VERSION = "v1.0.0"
+APP_VERSION = "v1.1.0"
 WIDTH = 460
 DEMO = "--demo" in sys.argv
 MUTED = ("gray40", "gray60")
@@ -38,8 +39,46 @@ DEFAULTS = {
     "multi_ddc": True,       # soporte para varios monitores DDC
     "launch_at_startup": False,
     "background_mode": False,
+    "startup_mode": "last",  # last / default50 / schedule
+    "schedules": [],         # [{"start": "HH:MM", "end": "HH:MM", "brightness": int}]
     "devices": {},           # id -> {"enabled": bool, "name": str}
 }
+
+
+def _parse_hhmm(value: str) -> int | None:
+    try:
+        parts = value.strip().split(":")
+        if len(parts) != 2:
+            return None
+        h, m = int(parts[0]), int(parts[1])
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except ValueError:
+        pass
+    return None
+
+
+def get_scheduled_brightness(schedules: list[dict], now: datetime.datetime | None = None) -> int | None:
+    if not schedules:
+        return None
+    if now is None:
+        now = datetime.datetime.now()
+    current = now.hour * 60 + now.minute
+    for slot in schedules:
+        start = _parse_hhmm(str(slot.get("start", "")))
+        end = _parse_hhmm(str(slot.get("end", "")))
+        if start is None or end is None:
+            continue
+        if start <= end:
+            active = start <= current < end
+        else:
+            active = current >= start or current < end
+        if active:
+            try:
+                return max(0, min(100, int(slot.get("brightness", DEFAULT_LEVEL))))
+            except (TypeError, ValueError):
+                return DEFAULT_LEVEL
+    return None
 
 
 class Config:
@@ -265,12 +304,26 @@ class Device:
             self.values["contrast"] = state["contrast"]
         self.has_contrast = state["contrast"] is not None
         self.status, self.message = "ready", "Conectado"
+        mode = self.app.cfg.get("startup_mode")
         saved_brightness = self.settings["last_brightness"]
         saved_contrast = self.settings["last_contrast"]
-        if isinstance(saved_brightness, (int, float)):
-            self.set_value("brightness", saved_brightness)
-        if self.has_contrast and isinstance(saved_contrast, (int, float)):
-            self.set_value("contrast", saved_contrast)
+        if mode == "default50":
+            self.set_value("brightness", DEFAULT_LEVEL)
+            if self.has_contrast:
+                self.set_value("contrast", DEFAULT_LEVEL)
+        elif mode == "schedule":
+            sched_b = get_scheduled_brightness(self.app.cfg.get("schedules"))
+            if sched_b is not None:
+                self.set_value("brightness", sched_b)
+            elif isinstance(saved_brightness, (int, float)):
+                self.set_value("brightness", saved_brightness)
+            if self.has_contrast and isinstance(saved_contrast, (int, float)):
+                self.set_value("contrast", saved_contrast)
+        else:
+            if isinstance(saved_brightness, (int, float)):
+                self.set_value("brightness", saved_brightness)
+            if self.has_contrast and isinstance(saved_contrast, (int, float)):
+                self.set_value("contrast", saved_contrast)
         self.app.refresh()
 
     def _error(self, msg):

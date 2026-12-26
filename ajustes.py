@@ -1,9 +1,28 @@
 from __future__ import annotations
 
+import json
+import threading
+import urllib.error
+import urllib.request
+import webbrowser
+from tkinter import messagebox
+
 import customtkinter as ctk
 
-from control_monitores import APP_VERSION
+from control_monitores import APP_VERSION, _parse_hhmm
 from graficos import small
+
+GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/EnriqueBDeL/Lantern-Monitor-Controller/releases/latest"
+GITHUB_RELEASES_URL = "https://github.com/EnriqueBDeL/Lantern-Monitor-Controller/releases"
+
+
+def _parse_version(version_str: str) -> tuple[int, ...]:
+    cleaned = version_str.strip().lstrip("vV")
+    parts = []
+    for part in cleaned.split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
 
 class SettingsWindow(ctk.CTkToplevel):
     def __init__(self, app):
@@ -13,7 +32,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self.resizable(False, False)
         self._fit_window()
         self.after(150, self.lift)
-        box = ctk.CTkFrame(self, fg_color="transparent")
+        box = ctk.CTkScrollableFrame(self, fg_color="transparent")
         box.pack(fill="both", expand=True, padx=8, pady=8)
         self.box = box
         self.switch_vars = {}
@@ -44,6 +63,46 @@ class SettingsWindow(ctk.CTkToplevel):
         self.devices_frame.pack(fill="x")
         self.build_devices()
 
+        self.section("Brillo al iniciar y franjas horarias")
+        startup_names = {
+            "last": "Última manual",
+            "default50": "Todo al 50%",
+            "schedule": "Franjas horarias",
+        }
+        startup_inv = {v: k for k, v in startup_names.items()}
+
+        def on_startup_mode(val):
+            mode = startup_inv[val]
+            app.cfg.set("startup_mode", mode)
+            if mode == "schedule":
+                app.apply_schedule_now()
+
+        startup_seg = ctk.CTkSegmentedButton(
+            box, values=list(startup_names.values()), command=on_startup_mode,
+        )
+        startup_seg.set(startup_names.get(app.cfg.get("startup_mode"), "Última manual"))
+        startup_seg.pack(padx=8, pady=4, anchor="w")
+        small(box, text="Si eliges Franjas horarias, el brillo se ajustará automáticamente según la hora.").pack(fill="x", padx=12)
+
+        add_row = ctk.CTkFrame(box, fg_color="transparent")
+        add_row.pack(fill="x", padx=8, pady=(8, 4))
+        small(add_row, text="Inicio:").pack(side="left")
+        self.sched_start = ctk.CTkEntry(add_row, width=62, placeholder_text="08:00")
+        self.sched_start.pack(side="left", padx=(4, 8))
+        small(add_row, text="Fin:").pack(side="left")
+        self.sched_end = ctk.CTkEntry(add_row, width=62, placeholder_text="20:00")
+        self.sched_end.pack(side="left", padx=(4, 8))
+        small(add_row, text="Brillo %:").pack(side="left")
+        self.sched_brightness = ctk.CTkEntry(add_row, width=52, placeholder_text="70")
+        self.sched_brightness.pack(side="left", padx=(4, 8))
+        ctk.CTkButton(add_row, text="+ Añadir", width=80, command=self.add_schedule).pack(side="right")
+
+        self.sched_error = small(box, text="")
+        self.sched_error.pack(fill="x", padx=12)
+        self.schedules_frame = ctk.CTkFrame(box, fg_color="transparent")
+        self.schedules_frame.pack(fill="x")
+        self.build_schedules()
+
         self.section("Apariencia")
         names = {"System": "Sistema", "Light": "Claro", "Dark": "Oscuro"}
         inverse = {v: k for k, v in names.items()}
@@ -56,14 +115,74 @@ class SettingsWindow(ctk.CTkToplevel):
         ver_row = ctk.CTkFrame(box, fg_color="transparent")
         ver_row.pack(fill="x", padx=8, pady=(20, 6))
         small(ver_row, text=f"Versión: {APP_VERSION}").pack(side="left")
+        self.update_btn = ctk.CTkButton(
+            ver_row, text="Buscar actualizaciones", width=160,
+            command=self.check_updates,
+        )
+        self.update_btn.pack(side="right")
+        self.update_label = small(box, text="")
+        self.update_label.pack(fill="x", padx=8, pady=(0, 6))
 
         self.after_idle(self._fit_window)
 
     def _fit_window(self):
         self.update_idletasks()
-        max_height = int(self.winfo_screenheight() * 0.9)
-        height = min(max(self.winfo_reqheight(), 440), max_height)
-        self.geometry(f"480x{height}")
+        max_height = int(self.winfo_screenheight() * 0.85)
+        height = min(580, max_height)
+        x = max(0, (self.winfo_screenwidth() - 480) // 2)
+        y = max(0, (self.winfo_screenheight() - height) // 2)
+        self.geometry(f"480x{height}+{x}+{y}")
+
+    def check_updates(self):
+        self.update_btn.configure(state="disabled")
+        self.update_label.configure(text="Comprobando actualizaciones…")
+
+        def work():
+            try:
+                req = urllib.request.Request(
+                    GITHUB_LATEST_RELEASE_API,
+                    headers={"User-Agent": "Lantern-Monitor-Controller"},
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                latest_tag = data.get("tag_name", "")
+                release_url = data.get("html_url") or GITHUB_RELEASES_URL
+                self.after(0, lambda: self._on_update_checked(latest_tag, release_url, None))
+            except urllib.error.HTTPError as err:
+                msg = "No hay versiones publicadas todavía." if err.code == 404 else f"Error HTTP {err.code}"
+                self.after(0, lambda m=msg: self._on_update_checked("", GITHUB_RELEASES_URL, m))
+            except Exception as err:
+                self.after(0, lambda e=str(err): self._on_update_checked("", GITHUB_RELEASES_URL, e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_checked(self, latest_tag: str, release_url: str, error: str | None):
+        if not self.winfo_exists():
+            return
+        self.update_btn.configure(state="normal")
+        if error:
+            self.update_label.configure(text=f"No se pudo comprobar: {error}")
+            return
+        if not latest_tag:
+            self.update_label.configure(text="No se encontró información de versión.")
+            return
+        if _parse_version(latest_tag) > _parse_version(APP_VERSION):
+            self.update_label.configure(text=f"Nueva versión disponible: {latest_tag}")
+            if messagebox.askyesno(
+                "Actualización disponible",
+                f"Hay una nueva versión disponible ({latest_tag}).\n"
+                f"Versión actual: {APP_VERSION}\n\n"
+                "¿Deseas abrir la página de descarga para actualizar?",
+                parent=self,
+            ):
+                webbrowser.open(release_url)
+        else:
+            self.update_label.configure(text=f"Tienes la última versión ({APP_VERSION}).")
+            messagebox.showinfo(
+                "Sin actualizaciones",
+                f"Ya tienes la última versión instalada ({APP_VERSION}).",
+                parent=self,
+            )
 
     def section(self, text):
         ctk.CTkLabel(self.box, text=text, font=ctk.CTkFont(size=14, weight="bold"),
@@ -128,3 +247,58 @@ class SettingsWindow(ctk.CTkToplevel):
             entry.bind("<Return>", rename)
             entry.bind("<FocusOut>", rename)
             small(row, text=d.protocol + ("  (desactivado)" if locked else "")).pack(side="right", padx=10)
+
+    def build_schedules(self):
+        for w in self.schedules_frame.winfo_children():
+            w.destroy()
+        schedules = self.app.cfg.get("schedules")
+        if not schedules:
+            small(self.schedules_frame, text="No hay franjas horarias configuradas.").pack(fill="x", padx=12, pady=2)
+            return
+        for idx, slot in enumerate(schedules):
+            row = ctk.CTkFrame(self.schedules_frame, corner_radius=10)
+            row.pack(fill="x", padx=8, pady=3)
+            ctk.CTkLabel(
+                row,
+                text=f"{slot.get('start', '--:--')}  -  {slot.get('end', '--:--')}   |   Brillo: {slot.get('brightness', 50)}%",
+                anchor="w",
+            ).pack(side="left", padx=10, pady=6)
+            ctk.CTkButton(
+                row, text="✕", width=32, fg_color="transparent", border_width=1,
+                text_color=("gray10", "gray90"),
+                command=lambda i=idx: self.remove_schedule(i),
+            ).pack(side="right", padx=8, pady=4)
+
+    def add_schedule(self):
+        start = self.sched_start.get().strip()
+        end = self.sched_end.get().strip()
+        b_str = self.sched_brightness.get().strip()
+        if _parse_hhmm(start) is None or _parse_hhmm(end) is None:
+            self.sched_error.configure(text="Formato de hora inválido. Usa HH:MM (ej. 08:00).")
+            return
+        try:
+            brightness = int(b_str)
+            if not 0 <= brightness <= 100:
+                raise ValueError
+        except ValueError:
+            self.sched_error.configure(text="El brillo debe ser un número entre 0 y 100.")
+            return
+        self.sched_error.configure(text="")
+        schedules = list(self.app.cfg.get("schedules"))
+        schedules.append({"start": start, "end": end, "brightness": brightness})
+        self.app.cfg.set("schedules", schedules)
+        self.sched_start.delete(0, "end")
+        self.sched_end.delete(0, "end")
+        self.sched_brightness.delete(0, "end")
+        self.build_schedules()
+        if self.app.cfg.get("startup_mode") == "schedule":
+            self.app.apply_schedule_now()
+
+    def remove_schedule(self, index: int):
+        schedules = list(self.app.cfg.get("schedules"))
+        if 0 <= index < len(schedules):
+            schedules.pop(index)
+            self.app.cfg.set("schedules", schedules)
+            self.build_schedules()
+            if self.app.cfg.get("startup_mode") == "schedule":
+                self.app.apply_schedule_now()

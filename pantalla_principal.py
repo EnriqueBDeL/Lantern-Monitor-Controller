@@ -14,6 +14,7 @@ from ajustes import SettingsWindow
 from control_monitores import (
     APP_NAME, DEFAULT_LEVEL, DEMO, ICON_PATH, WIDTH, Config,
     DDCBackend, DDC_PROTOCOL, Device, WMIBackend, DemoBackend,
+    get_scheduled_brightness,
 )
 from graficos import MUTED, DeviceCard, MasterCard, small
 
@@ -41,6 +42,11 @@ class App(ctk.CTk):
         ctk.CTkButton(
             header, text="Restablecer valores", width=130, fg_color="transparent", border_width=1,
             text_color=("gray10", "gray90"), command=self.reset_defaults,
+        ).pack(side="right", padx=(0, 8))
+        ctk.CTkButton(
+            header, text="↻", width=36, fg_color="transparent", border_width=1,
+            font=ctk.CTkFont(size=16), text_color=("gray10", "gray90"),
+            command=self.refresh_monitors,
         ).pack(side="right", padx=(0, 8))
         footer_bar = ctk.CTkFrame(self, fg_color="transparent")
         footer_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 12))
@@ -74,6 +80,8 @@ class App(ctk.CTk):
 
         self.after(250, self.initialize_devices)
         self.after(50, self.poll)
+        self.after(60000, self._check_schedule_tick)
+        self.after_idle(self.center_window)
         self.protocol("WM_DELETE_WINDOW", self.close)
         if "--background" in sys.argv:
             self.after(300, self.hide_to_tray)
@@ -185,6 +193,18 @@ class App(ctk.CTk):
                 and (kind == "brightness" or (d.supports_contrast and d.has_contrast))]
 
     # --- detección DDC (en segundo plano: puede tardar unos segundos)
+    def refresh_monitors(self):
+        if DEMO:
+            self.footer.configure(text="Modo demo: monitores simulados actualizados")
+            self.refresh()
+            return
+        for d in list(self.devices):
+            if d.ddc_index is not None:
+                d.stop()
+                self.devices.remove(d)
+        self.rebuild()
+        self.scan_ddc()
+
     def scan_ddc(self):
         self.footer.configure(text="Buscando monitores DDC/CI…")
 
@@ -251,6 +271,18 @@ class App(ctk.CTk):
             if widget is not skip:
                 widget.refresh()
 
+    def center_window(self):
+        self.update_idletasks()
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w <= 1:
+            w = WIDTH
+        if h <= 1:
+            h = self.winfo_reqheight()
+        x = max(0, (self.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.winfo_screenheight() - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
     def fit_window(self):
         self.update_idletasks()
         try:
@@ -260,6 +292,24 @@ class App(ctk.CTk):
         max_height = self.winfo_screenheight() * 0.9 / scale
         height = min(max(self.winfo_reqheight() / scale, 160), max_height)
         self.geometry(f"{WIDTH}x{int(height)}")
+
+    def _check_schedule_tick(self):
+        if self.cfg.get("startup_mode") == "schedule":
+            self.apply_schedule_now(only_if_changed=True)
+        self.after(60000, self._check_schedule_tick)
+
+    def apply_schedule_now(self, only_if_changed=False):
+        sched_b = get_scheduled_brightness(self.cfg.get("schedules"))
+        if sched_b is None:
+            self._last_scheduled_brightness = None
+            return
+        if only_if_changed and sched_b == getattr(self, "_last_scheduled_brightness", None):
+            return
+        self._last_scheduled_brightness = sched_b
+        for device in self.targets("brightness"):
+            device.set_value("brightness", sched_b)
+        self.refresh()
+        self.footer.configure(text=f"Brillo programado aplicado: {sched_b}%")
 
     def poll(self):
         try:
