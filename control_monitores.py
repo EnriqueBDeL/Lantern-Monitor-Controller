@@ -20,7 +20,7 @@ import threading
 import time
 
 APP_NAME = "Lantern"
-APP_VERSION = "v1.1.0"
+APP_VERSION = "v1.1.1"
 WIDTH = 460
 DEMO = "--demo" in sys.argv
 MUTED = ("gray40", "gray60")
@@ -39,6 +39,7 @@ DEFAULTS = {
     "multi_ddc": True,       # soporte para varios monitores DDC
     "launch_at_startup": False,
     "background_mode": False,
+    "auto_check_updates": False,
     "startup_mode": "last",  # last / default50 / schedule
     "schedules": [],         # [{"start": "HH:MM", "end": "HH:MM", "brightness": int}]
     "devices": {},           # id -> {"enabled": bool, "name": str}

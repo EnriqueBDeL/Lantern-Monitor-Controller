@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import json
 import os
 import queue
 import sys
 import threading
+import urllib.request
+import webbrowser
+from tkinter import messagebox
 
 import customtkinter as ctk
 import pystray
 from PIL import Image
 from pystray import MenuItem
 
-from ajustes import SettingsWindow
+from ajustes import GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_URL, SettingsWindow, _parse_version
 from control_monitores import (
-    APP_NAME, DEFAULT_LEVEL, DEMO, ICON_PATH, WIDTH, Config,
+    APP_NAME, APP_VERSION, DEFAULT_LEVEL, DEMO, ICON_PATH, WIDTH, Config,
     DDCBackend, DDC_PROTOCOL, Device, WMIBackend, DemoBackend,
     get_scheduled_brightness,
 )
@@ -82,6 +86,8 @@ class App(ctk.CTk):
         self.after(50, self.poll)
         self.after(60000, self._check_schedule_tick)
         self.after_idle(self.center_window)
+        if self.cfg.get("auto_check_updates"):
+            self.after(300, self._check_updates_on_startup)
         self.protocol("WM_DELETE_WINDOW", self.close)
         if "--background" in sys.argv:
             self.after(300, self.hide_to_tray)
@@ -241,10 +247,46 @@ class App(ctk.CTk):
 
     # --- interfaz
     def open_settings(self):
-        if self.settings and self.settings.winfo_exists():
-            self.settings.lift()
-        else:
-            self.settings = SettingsWindow(self)
+        if self.settings is not None:
+            try:
+                if self.settings.winfo_exists():
+                    self.settings.deiconify()
+                    self.settings.attributes("-topmost", True)
+                    self.settings.lift()
+                    self.settings.focus_force()
+                    self.settings.after(250, lambda: self.settings.winfo_exists() and self.settings.attributes("-topmost", False))
+                    return
+            except Exception:
+                pass
+        self.settings = SettingsWindow(self)
+
+    def _check_updates_on_startup(self):
+        def work():
+            try:
+                req = urllib.request.Request(
+                    GITHUB_LATEST_RELEASE_API,
+                    headers={"User-Agent": "Lantern-Monitor-Controller"},
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                latest_tag = data.get("tag_name", "")
+                release_url = data.get("html_url") or GITHUB_RELEASES_URL
+                if latest_tag and _parse_version(latest_tag) > _parse_version(APP_VERSION):
+                    self.ui_queue.put(lambda: self._prompt_startup_update(latest_tag, release_url))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _prompt_startup_update(self, latest_tag: str, release_url: str):
+        if messagebox.askyesno(
+            "Actualización disponible",
+            f"Hay una nueva versión disponible ({latest_tag}).\n"
+            f"Versión actual: {APP_VERSION}\n\n"
+            "¿Deseas abrir la página de descarga para actualizar?",
+            parent=self,
+        ):
+            webbrowser.open(release_url)
 
     def rebuild(self):
         if self.loading:
@@ -257,8 +299,12 @@ class App(ctk.CTk):
             self.master_card = MasterCard(self.body, self)
             self.master_card.pack(fill="x", pady=6)
         if self.cfg.get("show_individual"):
+            container = self.body
+            if len(visible) > 2:
+                container = ctk.CTkScrollableFrame(self.body, fg_color="transparent", height=320)
+                container.pack(fill="both", expand=True)
             for d in visible:
-                card = DeviceCard(self.body, self, d)
+                card = DeviceCard(container, self, d)
                 card.pack(fill="x", pady=6)
                 self.cards.append(card)
         if not self.master_card and not self.cards:

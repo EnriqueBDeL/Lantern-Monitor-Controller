@@ -31,7 +31,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self.title("Ajustes")
         self.resizable(False, False)
         self._fit_window()
-        self.after(150, self.lift)
+        self.after(100, self._bring_to_front)
         box = ctk.CTkScrollableFrame(self, fg_color="transparent")
         box.pack(fill="both", expand=True, padx=8, pady=8)
         self.box = box
@@ -64,27 +64,44 @@ class SettingsWindow(ctk.CTkToplevel):
         self.build_devices()
 
         self.section("Brillo al iniciar y franjas horarias")
-        startup_names = {
-            "last": "Última manual",
-            "default50": "Todo al 50%",
-            "schedule": "Franjas horarias",
-        }
-        startup_inv = {v: k for k, v in startup_names.items()}
+        startup_options = [
+            ("last", "Última configuración manual"),
+            ("default50", "Todo al 50%"),
+            ("schedule", "Franjas horarias"),
+        ]
+        self.startup_vars = {}
+        current_mode = app.cfg.get("startup_mode")
 
-        def on_startup_mode(val):
-            mode = startup_inv[val]
-            app.cfg.set("startup_mode", mode)
-            if mode == "schedule":
+        def toggle_startup(selected_key):
+            if not self.startup_vars[selected_key].get():
+                self.startup_vars[selected_key].set(True)
+                return
+            for k, v in self.startup_vars.items():
+                if k != selected_key:
+                    v.set(False)
+            app.cfg.set("startup_mode", selected_key)
+            self._update_schedule_visibility()
+            if selected_key == "schedule":
                 app.apply_schedule_now()
 
-        startup_seg = ctk.CTkSegmentedButton(
-            box, values=list(startup_names.values()), command=on_startup_mode,
-        )
-        startup_seg.set(startup_names.get(app.cfg.get("startup_mode"), "Última manual"))
-        startup_seg.pack(padx=8, pady=4, anchor="w")
-        small(box, text="Si eliges Franjas horarias, el brillo se ajustará automáticamente según la hora.").pack(fill="x", padx=12)
+        for key, label in startup_options:
+            var = ctk.BooleanVar(value=(current_mode == key))
+            self.startup_vars[key] = var
+            ctk.CTkSwitch(
+                box, text=label, variable=var,
+                command=lambda k=key: toggle_startup(k),
+            ).pack(anchor="w", padx=8, pady=4)
 
-        add_row = ctk.CTkFrame(box, fg_color="transparent")
+        self.schedule_wrapper = ctk.CTkFrame(box, fg_color="transparent")
+        self.schedule_wrapper.pack(fill="x")
+        self.schedule_container = ctk.CTkFrame(self.schedule_wrapper, fg_color="transparent")
+        self.schedule_container.pack(fill="x", pady=(4, 0))
+        small(
+            self.schedule_container,
+            text="El brillo se ajustará automáticamente según la hora.",
+        ).pack(fill="x", padx=12)
+
+        add_row = ctk.CTkFrame(self.schedule_container, fg_color="transparent")
         add_row.pack(fill="x", padx=8, pady=(8, 4))
         small(add_row, text="Inicio:").pack(side="left")
         self.sched_start = ctk.CTkEntry(add_row, width=62, placeholder_text="08:00")
@@ -95,35 +112,54 @@ class SettingsWindow(ctk.CTkToplevel):
         small(add_row, text="Brillo %:").pack(side="left")
         self.sched_brightness = ctk.CTkEntry(add_row, width=52, placeholder_text="70")
         self.sched_brightness.pack(side="left", padx=(4, 8))
-        ctk.CTkButton(add_row, text="+ Añadir", width=80, command=self.add_schedule).pack(side="right")
+        self.sched_add_btn = ctk.CTkButton(add_row, text="+ Añadir", width=80, command=self.add_schedule)
+        self.sched_add_btn.pack(side="right")
 
-        self.sched_error = small(box, text="")
+        self.sched_error = small(self.schedule_container, text="")
         self.sched_error.pack(fill="x", padx=12)
-        self.schedules_frame = ctk.CTkFrame(box, fg_color="transparent")
+        self.schedules_frame = ctk.CTkFrame(self.schedule_container, fg_color="transparent")
         self.schedules_frame.pack(fill="x")
         self.build_schedules()
+        self._update_schedule_visibility()
 
         self.section("Apariencia")
         names = {"System": "Sistema", "Light": "Claro", "Dark": "Oscuro"}
         inverse = {v: k for k, v in names.items()}
         seg = ctk.CTkSegmentedButton(
             box, values=list(names.values()),
-            command=lambda v: (ctk.set_appearance_mode(inverse[v]), app.cfg.set("theme", inverse[v])))
+            command=lambda v: (
+                ctk.set_appearance_mode(inverse[v]),
+                app.cfg.set("theme", inverse[v]),
+                self.after(50, lambda: self.winfo_exists() and (self.lift(), self.focus_force())),
+            ))
         seg.set(names[app.cfg.get("theme")])
         seg.pack(padx=8, pady=4, anchor="w")
 
-        ver_row = ctk.CTkFrame(box, fg_color="transparent")
-        ver_row.pack(fill="x", padx=8, pady=(20, 6))
-        small(ver_row, text=f"Versión: {APP_VERSION}").pack(side="left")
+        self.section("Actualizaciones")
+        self.switch("Buscar actualizaciones automáticamente al abrir", "auto_check_updates")
+        upd_row = ctk.CTkFrame(box, fg_color="transparent")
+        upd_row.pack(fill="x", padx=8, pady=(6, 2))
         self.update_btn = ctk.CTkButton(
-            ver_row, text="Buscar actualizaciones", width=160,
+            upd_row, text="Buscar actualizaciones", width=170,
             command=self.check_updates,
         )
-        self.update_btn.pack(side="right")
-        self.update_label = small(box, text="")
-        self.update_label.pack(fill="x", padx=8, pady=(0, 6))
+        self.update_btn.pack(side="left")
+        self.update_label = small(upd_row, text="")
+        self.update_label.pack(side="left", padx=10)
+
+        ver_row = ctk.CTkFrame(box, fg_color="transparent")
+        ver_row.pack(fill="x", padx=8, pady=(16, 6))
+        small(ver_row, text=f"Versión: {APP_VERSION}").pack(side="left")
 
         self.after_idle(self._fit_window)
+
+    def _bring_to_front(self):
+        if not self.winfo_exists():
+            return
+        self.attributes("-topmost", True)
+        self.lift()
+        self.focus_force()
+        self.after(300, lambda: self.winfo_exists() and self.attributes("-topmost", False))
 
     def _fit_window(self):
         self.update_idletasks()
@@ -248,6 +284,15 @@ class SettingsWindow(ctk.CTkToplevel):
             entry.bind("<FocusOut>", rename)
             small(row, text=d.protocol + ("  (desactivado)" if locked else "")).pack(side="right", padx=10)
 
+    def _update_schedule_visibility(self):
+        state = "normal" if self.app.cfg.get("startup_mode") == "schedule" else "disabled"
+        for widget in (self.sched_start, self.sched_end, self.sched_brightness, self.sched_add_btn):
+            widget.configure(state=state)
+        for row in self.schedules_frame.winfo_children():
+            for child in row.winfo_children():
+                if isinstance(child, ctk.CTkButton):
+                    child.configure(state=state)
+
     def build_schedules(self):
         for w in self.schedules_frame.winfo_children():
             w.destroy()
@@ -266,6 +311,7 @@ class SettingsWindow(ctk.CTkToplevel):
             ctk.CTkButton(
                 row, text="✕", width=32, fg_color="transparent", border_width=1,
                 text_color=("gray10", "gray90"),
+                state="normal" if self.app.cfg.get("startup_mode") == "schedule" else "disabled",
                 command=lambda i=idx: self.remove_schedule(i),
             ).pack(side="right", padx=8, pady=4)
 
